@@ -1,19 +1,37 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CatalogItem, CatalogMap, CatalogMeta } from '../types.js';
+import {
+  EPISODE_SHARD_COUNT,
+  SHOW_BUCKETS,
+  type CatalogItem,
+  type CatalogMap,
+  type CatalogMeta,
+  type EpisodeShardMap,
+  type ShowBucket,
+  type ShowBucketsMap,
+  type ShowEpisodeRecord,
+} from '../types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const DATA_DIR = path.resolve(__dirname, '../../data');
-export const ACTIVE_PATH = path.join(DATA_DIR, 'active.json');
-export const COMPLETED_PATH = path.join(DATA_DIR, 'completed.json');
-export const META_PATH = path.join(DATA_DIR, 'meta.json');
+export const SHOWS_DIR = path.join(DATA_DIR, 'shows');
+export const EPISODES_DIR = path.join(SHOWS_DIR, 'episodes');
+export const META_PATH = path.join(SHOWS_DIR, 'meta.json');
 
 export const WARN_FILE_SIZE_BYTES = 45 * 1024 * 1024; // 45 MB
 export const MAX_FILE_SIZE_BYTES = 95 * 1024 * 1024; // 95 MB (GitHub hard limit is 100 MB)
+
+export function getBucketPath(bucket: ShowBucket): string {
+  return path.join(SHOWS_DIR, `${bucket}.json`);
+}
+
+export function getEpisodeShardPath(fileId: string): string {
+  return path.join(EPISODES_DIR, `${fileId}.json`);
+}
 
 export function sha256(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex');
@@ -25,27 +43,14 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-/**
- * Serializes a catalog map with deterministically sorted keys and compact
- * one-entry-per-line JSON formatting. This keeps file sizes nearly identical
- * to minified JSON while keeping git diffs clean and line-oriented.
- */
-export function serializeCatalog(catalog: CatalogMap): string {
-  const keys = Object.keys(catalog).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  if (keys.length === 0) {
-    return '{}\n';
-  }
-
-  const lines: string[] = ['{'];
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
-    const item = catalog[key]!;
-    const normalized = normalizeItemKeyOrder(item);
-    const comma = i < keys.length - 1 ? ',' : '';
-    lines.push(`${JSON.stringify(key)}:${JSON.stringify(normalized)}${comma}`);
-  }
-  lines.push('}');
-  return `${lines.join('\n')}\n`;
+export function createEmptyBuckets(): ShowBucketsMap {
+  return {
+    releasing: {},
+    active: {},
+    tbd: {},
+    'in-development': {},
+    completed: {},
+  };
 }
 
 function normalizeItemKeyOrder(item: CatalogItem): CatalogItem {
@@ -55,6 +60,10 @@ function normalizeItemKeyOrder(item: CatalogItem): CatalogItem {
     title: item.title,
     status: item.status,
     platform: item.platform,
+    language: item.language ?? null,
+    country: item.country ?? null,
+    showType: item.showType ?? null,
+    genres: Array.isArray(item.genres) ? item.genres : [],
     image: item.image,
     nextRelease: item.nextRelease
       ? {
@@ -65,8 +74,55 @@ function normalizeItemKeyOrder(item: CatalogItem): CatalogItem {
           timestamp: item.nextRelease.timestamp,
         }
       : null,
+    fileId: item.fileId ?? null,
     updatedAt: item.updatedAt,
   };
+}
+
+function normalizeEpisodeRecord(record: ShowEpisodeRecord): ShowEpisodeRecord {
+  return {
+    id: record.id,
+    title: record.title,
+    updatedAt: record.updatedAt,
+    episodes: record.episodes.map((ep) => ({
+      s: ep.s,
+      n: ep.n,
+      t: ep.t,
+      d: ep.d,
+    })),
+  };
+}
+
+/**
+ * Serializes a keyed map with deterministically sorted keys and compact
+ * one-entry-per-line JSON formatting for minimal file size and clean git diffs.
+ */
+function serializeMapOnePerLine<T>(
+  map: Record<string, T>,
+  normalize: (value: T) => T,
+): string {
+  const keys = Object.keys(map).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (keys.length === 0) {
+    return '{}\n';
+  }
+
+  const lines: string[] = ['{'];
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    const value = normalize(map[key]!);
+    const comma = i < keys.length - 1 ? ',' : '';
+    lines.push(`${JSON.stringify(key)}:${JSON.stringify(value)}${comma}`);
+  }
+  lines.push('}');
+  return `${lines.join('\n')}\n`;
+}
+
+export function serializeCatalog(catalog: CatalogMap): string {
+  return serializeMapOnePerLine(catalog, normalizeItemKeyOrder);
+}
+
+export function serializeEpisodeShard(shard: EpisodeShardMap): string {
+  return serializeMapOnePerLine(shard, normalizeEpisodeRecord);
 }
 
 export function serializeMeta(meta: CatalogMeta): string {
@@ -82,17 +138,40 @@ async function fileExists(filePath: string): Promise<boolean> {
   }
 }
 
-export async function readCatalogFile(filePath: string): Promise<CatalogMap> {
+async function readJsonMap<T>(filePath: string): Promise<Record<string, T>> {
   try {
     const raw = await readFile(filePath, 'utf8');
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error(`Expected JSON object in ${filePath}`);
     }
-    return parsed as CatalogMap;
+    return parsed as Record<string, T>;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       return {};
+    }
+    throw err;
+  }
+}
+
+export async function readCatalogFile(filePath: string): Promise<CatalogMap> {
+  return readJsonMap<CatalogItem>(filePath);
+}
+
+export async function readEpisodeShard(fileId: string): Promise<EpisodeShardMap> {
+  return readJsonMap<ShowEpisodeRecord>(getEpisodeShardPath(fileId));
+}
+
+export async function listEpisodeShardIds(): Promise<string[]> {
+  try {
+    const entries = await readdir(EPISODES_DIR);
+    return entries
+      .filter((name) => name.endsWith('.json'))
+      .map((name) => name.slice(0, -'.json'.length))
+      .sort();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return [];
     }
     throw err;
   }
@@ -110,17 +189,49 @@ export async function readMetaFile(filePath: string = META_PATH): Promise<Catalo
   }
 }
 
-export async function loadCatalogs(): Promise<{
-  active: CatalogMap;
-  completed: CatalogMap;
+export async function loadShowBuckets(): Promise<{
+  buckets: ShowBucketsMap;
   meta: CatalogMeta | null;
 }> {
-  const [active, completed, meta] = await Promise.all([
-    readCatalogFile(ACTIVE_PATH),
-    readCatalogFile(COMPLETED_PATH),
-    readMetaFile(META_PATH),
-  ]);
-  return { active, completed, meta };
+  const entries = await Promise.all(
+    SHOW_BUCKETS.map(async (bucket) => [bucket, await readCatalogFile(getBucketPath(bucket))] as const),
+  );
+  const buckets = createEmptyBuckets();
+  for (const [bucket, map] of entries) {
+    buckets[bucket] = map;
+  }
+  const meta = await readMetaFile(META_PATH);
+  return { buckets, meta };
+}
+
+export function findShowInBuckets(
+  buckets: ShowBucketsMap,
+  key: string,
+): { bucket: ShowBucket; item: CatalogItem } | null {
+  for (const bucket of SHOW_BUCKETS) {
+    const item = buckets[bucket][key];
+    if (item) {
+      return { bucket, item };
+    }
+  }
+  return null;
+}
+
+export function upsertShowInBuckets(
+  buckets: ShowBucketsMap,
+  key: string,
+  item: CatalogItem,
+  targetBucket: ShowBucket,
+): ShowBucket | null {
+  let previousBucket: ShowBucket | null = null;
+  for (const bucket of SHOW_BUCKETS) {
+    if (bucket !== targetBucket && buckets[bucket][key]) {
+      previousBucket = bucket;
+      delete buckets[bucket][key];
+    }
+  }
+  buckets[targetBucket][key] = item;
+  return previousBucket;
 }
 
 async function writeAtomic(filePath: string, content: string): Promise<void> {
@@ -129,83 +240,156 @@ async function writeAtomic(filePath: string, content: string): Promise<void> {
   await rename(tmpPath, filePath);
 }
 
-export interface WriteCatalogsResult {
+export async function writeEpisodeShard(
+  fileId: string,
+  shard: EpisodeShardMap,
+  options: { dryRun?: boolean } = {},
+): Promise<{ changed: boolean; sizeBytes: number }> {
+  const { dryRun = false } = options;
+  const filePath = getEpisodeShardPath(fileId);
+  const serialized = serializeEpisodeShard(shard);
+  const sizeBytes = Buffer.byteLength(serialized, 'utf8');
+
+  if (sizeBytes > MAX_FILE_SIZE_BYTES) {
+    throw new Error(
+      `Episode shard ${fileId}.json (${formatBytes(sizeBytes)}) exceeds max safe size (${formatBytes(MAX_FILE_SIZE_BYTES)}).`,
+    );
+  }
+
+  let changed = true;
+  if (await fileExists(filePath)) {
+    const existingRaw = await readFile(filePath, 'utf8');
+    if (existingRaw === serialized) {
+      changed = false;
+    }
+  }
+
+  if (!dryRun && changed) {
+    await mkdir(EPISODES_DIR, { recursive: true });
+    await writeAtomic(filePath, serialized);
+  }
+
+  return { changed, sizeBytes };
+}
+
+export interface WriteBucketsResult {
   changed: boolean;
   meta: CatalogMeta;
-  sizesBytes: {
-    active: number;
-    completed: number;
-    meta: number;
-  };
+  sizesBytes: Record<ShowBucket, number> & { meta: number };
   warnings: string[];
 }
 
-export async function writeCatalogs(
-  active: CatalogMap,
-  completed: CatalogMap,
-  options: { dryRun?: boolean; nowSeconds?: number } = {},
-): Promise<WriteCatalogsResult> {
-  const { dryRun = false, nowSeconds = Math.floor(Date.now() / 1000) } = options;
+export async function writeShowBuckets(
+  buckets: ShowBucketsMap,
+  options: { dryRun?: boolean; nowSeconds?: number; forceMetaTouch?: boolean } = {},
+): Promise<WriteBucketsResult> {
+  const {
+    dryRun = false,
+    nowSeconds = Math.floor(Date.now() / 1000),
+    forceMetaTouch = false,
+  } = options;
 
-  const activeJson = serializeCatalog(active);
-  const completedJson = serializeCatalog(completed);
-  const activeHash = sha256(activeJson);
-  const completedHash = sha256(completedJson);
-
-  const activeSize = Buffer.byteLength(activeJson, 'utf8');
-  const completedSize = Buffer.byteLength(completedJson, 'utf8');
-
+  const serialized = {} as Record<ShowBucket, string>;
+  const hashes = {} as Record<ShowBucket, string>;
+  const counts = {} as Record<ShowBucket, number>;
+  const sizesBytes = { meta: 0 } as Record<ShowBucket, number> & { meta: number };
   const warnings: string[] = [];
-  for (const [name, size] of [
-    ['active.json', activeSize],
-    ['completed.json', completedSize],
-  ] as const) {
+
+  let episodesCachedCount = 0;
+  const platformCounts = new Map<string, number>();
+  const showTypeCounts = new Map<string, number>();
+  const genreCounts = new Map<string, number>();
+
+  for (const bucket of SHOW_BUCKETS) {
+    const map = buckets[bucket];
+    const json = serializeCatalog(map);
+    const size = Buffer.byteLength(json, 'utf8');
+
     if (size > MAX_FILE_SIZE_BYTES) {
       throw new Error(
-        `${name} size (${formatBytes(size)}) exceeds the safe GitHub limit of ${formatBytes(MAX_FILE_SIZE_BYTES)}`,
+        `shows/${bucket}.json size (${formatBytes(size)}) exceeds the safe GitHub limit of ${formatBytes(MAX_FILE_SIZE_BYTES)}`,
       );
     }
     if (size > WARN_FILE_SIZE_BYTES) {
       warnings.push(
-        `Warning: ${name} is ${formatBytes(size)} (approaching GitHub's 50 MB warning / 100 MB hard limit).`,
+        `Warning: shows/${bucket}.json is ${formatBytes(size)} (approaching GitHub's 50 MB warning / 100 MB hard limit).`,
       );
+    }
+
+    serialized[bucket] = json;
+    hashes[bucket] = sha256(json);
+    counts[bucket] = Object.keys(map).length;
+    sizesBytes[bucket] = size;
+
+    for (const item of Object.values(map)) {
+      if (item.fileId !== null) {
+        episodesCachedCount++;
+      }
+      if (item.platform) {
+        platformCounts.set(item.platform, (platformCounts.get(item.platform) ?? 0) + 1);
+      }
+      if (item.showType) {
+        showTypeCounts.set(item.showType, (showTypeCounts.get(item.showType) ?? 0) + 1);
+      }
+      if (Array.isArray(item.genres)) {
+        for (const genre of item.genres) {
+          genreCounts.set(genre, (genreCounts.get(genre) ?? 0) + 1);
+        }
+      }
     }
   }
 
-  const existingMeta = await readMetaFile(META_PATH);
-  const filesExist =
-    (await fileExists(ACTIVE_PATH)) &&
-    (await fileExists(COMPLETED_PATH)) &&
-    (await fileExists(META_PATH));
+  const sortCounts = (m: Map<string, number>): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const [name, count] of Array.from(m.entries()).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    )) {
+      out[name] = count;
+    }
+    return out;
+  };
 
-  const changed =
-    !filesExist ||
+  const platforms = sortCounts(platformCounts);
+  const showTypes = sortCounts(showTypeCounts);
+  const genres = sortCounts(genreCounts);
+
+  const existingMeta = await readMetaFile(META_PATH);
+  const allFilesExist =
+    (await fileExists(META_PATH)) &&
+    (await Promise.all(SHOW_BUCKETS.map((b) => fileExists(getBucketPath(b))))).every(Boolean);
+
+  const hashesChanged =
+    !allFilesExist ||
     !existingMeta ||
-    existingMeta.hashes.active !== activeHash ||
-    existingMeta.hashes.completed !== completedHash;
+    existingMeta.shardCount !== EPISODE_SHARD_COUNT ||
+    existingMeta.episodesCachedCount !== episodesCachedCount ||
+    !existingMeta.platforms ||
+    !existingMeta.showTypes ||
+    !existingMeta.genres ||
+    SHOW_BUCKETS.some((bucket) => existingMeta.hashes?.[bucket] !== hashes[bucket]);
+
+  const changed = hashesChanged || forceMetaTouch;
 
   const meta: CatalogMeta = changed
     ? {
         lastSyncedAt: nowSeconds,
-        counts: {
-          active: Object.keys(active).length,
-          completed: Object.keys(completed).length,
-        },
-        hashes: {
-          active: activeHash,
-          completed: completedHash,
-        },
+        shardCount: EPISODE_SHARD_COUNT,
+        counts,
+        hashes,
+        episodesCachedCount,
+        platforms,
+        showTypes,
+        genres,
       }
-    : existingMeta;
+    : existingMeta!;
 
   const metaJson = serializeMeta(meta);
-  const metaSize = Buffer.byteLength(metaJson, 'utf8');
+  sizesBytes.meta = Buffer.byteLength(metaJson, 'utf8');
 
   if (!dryRun && changed) {
-    await mkdir(DATA_DIR, { recursive: true });
+    await mkdir(SHOWS_DIR, { recursive: true });
     await Promise.all([
-      writeAtomic(ACTIVE_PATH, activeJson),
-      writeAtomic(COMPLETED_PATH, completedJson),
+      ...SHOW_BUCKETS.map((bucket) => writeAtomic(getBucketPath(bucket), serialized[bucket])),
       writeAtomic(META_PATH, metaJson),
     ]);
   }
@@ -213,11 +397,7 @@ export async function writeCatalogs(
   return {
     changed,
     meta,
-    sizesBytes: {
-      active: activeSize,
-      completed: completedSize,
-      meta: metaSize,
-    },
+    sizesBytes,
     warnings,
   };
 }

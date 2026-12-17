@@ -9,6 +9,7 @@
   },
   "scripts": {
     "seed": "tsx src/scripts/seed.ts",
+    "seed:episodes": "tsx src/scripts/seed-episodes.ts",
     "sync": "tsx src/scripts/sync.ts",
     "sync:dry": "tsx src/scripts/sync.ts --dry-run --no-firebase",
     "validate": "tsx src/scripts/validate.ts",

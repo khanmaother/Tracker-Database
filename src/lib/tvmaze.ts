@@ -11,6 +11,11 @@ export interface TvMazeImage {
 export interface TvMazeChannel {
   id?: number;
   name: string;
+  country?: {
+    name?: string;
+    code?: string | null;
+    timezone?: string;
+  } | null;
 }
 
 export interface TvMazeEpisode {
@@ -29,6 +34,9 @@ export interface TvMazeEpisode {
 export interface TvMazeShow {
   id: number;
   name: string;
+  type?: string | null;
+  language?: string | null;
+  genres?: string[];
   status: string | null;
   network: TvMazeChannel | null;
   webChannel: TvMazeChannel | null;
@@ -148,6 +156,12 @@ export class TvMazeClient {
   async getShowWithNextEpisode(id: string): Promise<TvMazeShow | null> {
     return this.requestJson<TvMazeShow>(
       `${TVMAZE_BASE_URL}/shows/${encodeURIComponent(id)}?embed[]=nextepisode`,
+    );
+  }
+
+  async getShowEpisodes(id: string): Promise<TvMazeEpisode[] | null> {
+    return this.requestJson<TvMazeEpisode[]>(
+      `${TVMAZE_BASE_URL}/shows/${encodeURIComponent(id)}/episodes`,
     );
   }
 

@@ -1,11 +1,25 @@
 import { buildNotificationCopy, FirebaseBridge } from '../lib/firebase.js';
-import { formatBytes, loadCatalogs, writeCatalogs } from '../lib/storage.js';
+import {
+  findShowInBuckets,
+  formatBytes,
+  loadShowBuckets,
+  readEpisodeShard,
+  upsertShowInBuckets,
+  writeEpisodeShard,
+  writeShowBuckets,
+} from '../lib/storage.js';
+import type { MediaProvider } from '../providers/provider.js';
 import { createProviders } from '../providers/tvmazeProvider.js';
 import {
+  computeEpisodeFileId,
+  getShowBucket,
   isActiveStatus,
   makeItemKey,
+  SHOW_BUCKETS,
   type CatalogItem,
+  type EpisodeShardMap,
   type ReleaseNotificationEvent,
+  type ShowBucket,
 } from '../types.js';
 
 interface SyncArgs {
@@ -89,17 +103,49 @@ function detectReleaseNotification(
   return null;
 }
 
+async function cacheShowEpisodes(
+  itemKey: string,
+  item: CatalogItem,
+  provider: MediaProvider,
+  shardCache: Map<string, EpisodeShardMap>,
+  dirtyShards: Set<string>,
+): Promise<boolean> {
+  const episodes = await provider.fetchEpisodesById(item.id);
+  if (episodes === null) {
+    return false;
+  }
+
+  const fileId = computeEpisodeFileId(item.id);
+  let shard = shardCache.get(fileId);
+  if (!shard) {
+    shard = await readEpisodeShard(fileId);
+    shardCache.set(fileId, shard);
+  }
+
+  shard[itemKey] = {
+    id: item.id,
+    title: item.title,
+    updatedAt: item.updatedAt,
+    episodes,
+  };
+  dirtyShards.add(fileId);
+  item.fileId = fileId;
+  return true;
+}
+
 async function main(): Promise<void> {
   const startedAt = Date.now();
   const args = parseArgs(process.argv.slice(2));
   const todayUtc = getTodayUtc();
 
   console.log(
-    `[sync] Starting daily sync (date=${todayUtc}, dryRun=${args.dryRun}, noFirebase=${args.noFirebase})`,
+    `[sync] Starting daily 5-bucket sync (date=${todayUtc}, dryRun=${args.dryRun}, noFirebase=${args.noFirebase})`,
   );
 
-  const { active, completed } = await loadCatalogs();
+  const { buckets } = await loadShowBuckets();
   const providers = createProviders();
+  const shardCache = new Map<string, EpisodeShardMap>();
+  const dirtyShards = new Set<string>();
 
   let firebase: FirebaseBridge | null = null;
   if (!args.noFirebase) {
@@ -113,20 +159,22 @@ async function main(): Promise<void> {
 
   const stats = {
     requestsIngested: 0,
+    requestsEnrichedEpisodes: 0,
     requestsSkippedExisting: 0,
     requestsDeletedInvalid: 0,
     requestsFailedTransient: 0,
     deltaCandidates: 0,
+    staleReleasingCandidates: 0,
     deltaUpdated: 0,
     deltaFailed: 0,
-    movedToCompleted: 0,
-    movedToActive: 0,
+    episodesUpdated: 0,
+    bucketTransitions: 0,
     notificationsQueued: 0,
     notificationsSent: 0,
     notificationsFailed: 0,
   };
 
-  // Step 1: Ingest pending item requests from Firestore
+  // Step 1: Ingest pending item requests from Firestore (also caches episodes on-demand for completed shows)
   const docIdsToDelete: string[] = [];
 
   if (firebase) {
@@ -141,13 +189,38 @@ async function main(): Promise<void> {
 
     for (const req of valid) {
       const key = makeItemKey(req.type, req.id);
-      if (active[key] || completed[key]) {
-        stats.requestsSkippedExisting++;
-        docIdsToDelete.push(req.docId);
+      const provider = providers.get(req.type);
+      const existing = findShowInBuckets(buckets, key);
+
+      if (existing) {
+        // On-demand episode caching for already-tracked shows (especially completed shows with fileId === null)
+        if (existing.item.fileId === null && provider) {
+          try {
+            const cached = await cacheShowEpisodes(
+              key,
+              existing.item,
+              provider,
+              shardCache,
+              dirtyShards,
+            );
+            if (cached) {
+              stats.requestsEnrichedEpisodes++;
+              stats.episodesUpdated++;
+            }
+            docIdsToDelete.push(req.docId);
+          } catch (err) {
+            stats.requestsFailedTransient++;
+            console.error(
+              `[sync] Transient error caching episodes for ${key} (keeping in queue): ${(err as Error).message}`,
+            );
+          }
+        } else {
+          stats.requestsSkippedExisting++;
+          docIdsToDelete.push(req.docId);
+        }
         continue;
       }
 
-      const provider = providers.get(req.type);
       if (!provider) {
         console.warn(
           `[sync] No provider registered for type "${req.type}" (doc "${req.docId}") — leaving in queue.`,
@@ -166,11 +239,11 @@ async function main(): Promise<void> {
           continue;
         }
 
-        if (isActiveStatus(item.status)) {
-          active[key] = item;
-        } else {
-          completed[key] = item;
-        }
+        const cached = await cacheShowEpisodes(key, item, provider, shardCache, dirtyShards);
+        if (cached) stats.episodesUpdated++;
+
+        const targetBucket = getShowBucket(item);
+        upsertShowInBuckets(buckets, key, item, targetBucket);
         stats.requestsIngested++;
         docIdsToDelete.push(req.docId);
       } catch (err) {
@@ -182,75 +255,80 @@ async function main(): Promise<void> {
     }
   }
 
-  // Step 2: Delta-check each registered provider
+  // Step 2: Delta-check each registered provider + roll over stale releasing.json dates
   const notifications: ReleaseNotificationEvent[] = [];
 
   for (const [mediaType, provider] of providers.entries()) {
     console.log(`[sync] Fetching 24h delta updates for provider "${mediaType}"...`);
     const remoteUpdates = await provider.fetchDeltaUpdates();
 
-    const candidates: Array<{
-      key: string;
-      id: string;
-      previous: CatalogItem;
-      source: 'active' | 'completed';
-    }> = [];
+    const candidateMap = new Map<
+      string,
+      { key: string; id: string; previous: CatalogItem; sourceBucket: ShowBucket }
+    >();
 
     for (const [remoteId, remoteUpdatedAt] of Object.entries(remoteUpdates)) {
       const key = makeItemKey(mediaType, remoteId);
-      const existingActive = active[key];
-      if (existingActive && remoteUpdatedAt > existingActive.updatedAt) {
-        candidates.push({
+      const found = findShowInBuckets(buckets, key);
+      if (found && remoteUpdatedAt > found.item.updatedAt) {
+        candidateMap.set(key, {
           key,
           id: remoteId,
-          previous: existingActive,
-          source: 'active',
-        });
-        continue;
-      }
-
-      const existingCompleted = completed[key];
-      if (existingCompleted && remoteUpdatedAt > existingCompleted.updatedAt) {
-        candidates.push({
-          key,
-          id: remoteId,
-          previous: existingCompleted,
-          source: 'completed',
+          previous: found.item,
+          sourceBucket: found.bucket,
         });
       }
     }
 
+    // Also refresh releasing shows whose scheduled nextRelease date has already passed
+    for (const [key, item] of Object.entries(buckets.releasing)) {
+      if (item.type !== mediaType) continue;
+      if (item.nextRelease && item.nextRelease.date < todayUtc && !candidateMap.has(key)) {
+        candidateMap.set(key, {
+          key,
+          id: item.id,
+          previous: item,
+          sourceBucket: 'releasing',
+        });
+        stats.staleReleasingCandidates++;
+      }
+    }
+
+    const candidates = Array.from(candidateMap.values());
     stats.deltaCandidates += candidates.length;
     console.log(
-      `[sync] Found ${candidates.length} tracked "${mediaType}" item(s) with newer timestamps.`,
+      `[sync] Found ${candidates.length} tracked "${mediaType}" item(s) to refresh (including ${stats.staleReleasingCandidates} past-airdate releasing shows).`,
     );
 
     for (let i = 0; i < candidates.length; i++) {
-      const { key, id, previous, source } = candidates[i]!;
+      const { key, id, previous, sourceBucket } = candidates[i]!;
       try {
         const updated = await provider.fetchById(id);
         if (!updated) {
-          console.warn(`[sync] Tracked item ${key} returned 404 during delta sync — preserving local record.`);
+          console.warn(
+            `[sync] Tracked item ${key} returned 404 during delta sync — preserving local record.`,
+          );
           continue;
         }
+
+        // Preserve existing cached episode pointer unless refreshed below
+        updated.fileId = previous.fileId;
 
         const notification = detectReleaseNotification(key, previous, updated, todayUtc);
         if (notification) {
           notifications.push(notification);
         }
 
-        if (isActiveStatus(updated.status)) {
-          active[key] = updated;
-          if (source === 'completed') {
-            delete completed[key];
-            stats.movedToActive++;
-          }
-        } else {
-          completed[key] = updated;
-          if (source === 'active') {
-            delete active[key];
-            stats.movedToCompleted++;
-          }
+        const targetBucket = getShowBucket(updated);
+        const shouldRefreshEpisodes = targetBucket !== 'completed' || updated.fileId !== null;
+        if (shouldRefreshEpisodes) {
+          const cached = await cacheShowEpisodes(key, updated, provider, shardCache, dirtyShards);
+          if (cached) stats.episodesUpdated++;
+        }
+
+        upsertShowInBuckets(buckets, key, updated, targetBucket);
+        if (targetBucket !== sourceBucket) {
+          stats.bucketTransitions++;
         }
 
         stats.deltaUpdated++;
@@ -267,8 +345,19 @@ async function main(): Promise<void> {
 
   stats.notificationsQueued = notifications.length;
 
-  // Step 3: Persist updated catalog JSON files
-  const writeResult = await writeCatalogs(active, completed, { dryRun: args.dryRun });
+  // Step 3: Persist modified episode shards and 5 bucket index files
+  let shardsWritten = 0;
+  for (const fileId of dirtyShards) {
+    const shard = shardCache.get(fileId);
+    if (!shard) continue;
+    const res = await writeEpisodeShard(fileId, shard, { dryRun: args.dryRun });
+    if (res.changed) shardsWritten++;
+  }
+
+  const writeResult = await writeShowBuckets(buckets, {
+    dryRun: args.dryRun,
+    forceMetaTouch: shardsWritten > 0,
+  });
   for (const warning of writeResult.warnings) {
     console.warn(`[sync] ${warning}`);
   }
@@ -283,7 +372,7 @@ async function main(): Promise<void> {
     }
   }
 
-  // Step 5: Broadcast FCM topic notifications for release date announcements/shifts
+  // Step 5: Broadcast FCM topic notifications
   if (notifications.length > 0) {
     if (firebase) {
       const dispatch = await firebase.sendReleaseNotifications(notifications, {
@@ -304,12 +393,15 @@ async function main(): Promise<void> {
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   console.log(
     [
-      `[sync] Completed in ${elapsedSec}s (changed=${writeResult.changed}, dryRun=${args.dryRun})`,
-      `  Requests:      ingested=${stats.requestsIngested}, existing=${stats.requestsSkippedExisting}, invalid=${stats.requestsDeletedInvalid}, transientErrors=${stats.requestsFailedTransient}`,
-      `  Delta sync:    candidates=${stats.deltaCandidates}, updated=${stats.deltaUpdated}, failed=${stats.deltaFailed}`,
-      `  Transitions:   active->completed=${stats.movedToCompleted}, completed->active=${stats.movedToActive}`,
+      `[sync] Completed in ${elapsedSec}s (changed=${writeResult.changed}, shardsWritten=${shardsWritten}, dryRun=${args.dryRun})`,
+      `  Requests:      ingested=${stats.requestsIngested}, enrichedEpisodes=${stats.requestsEnrichedEpisodes}, existing=${stats.requestsSkippedExisting}, invalid=${stats.requestsDeletedInvalid}, transientErrors=${stats.requestsFailedTransient}`,
+      `  Delta sync:    candidates=${stats.deltaCandidates}, updated=${stats.deltaUpdated}, episodesUpdated=${stats.episodesUpdated}, transitions=${stats.bucketTransitions}, failed=${stats.deltaFailed}`,
       `  Notifications: queued=${stats.notificationsQueued}, sent=${stats.notificationsSent}, failed=${stats.notificationsFailed}`,
-      `  Catalog sizes: active=${writeResult.meta.counts.active} (${formatBytes(writeResult.sizesBytes.active)}), completed=${writeResult.meta.counts.completed} (${formatBytes(writeResult.sizesBytes.completed)})`,
+      ...SHOW_BUCKETS.map(
+        (b) =>
+          `  shows/${b}.json:${' '.repeat(Math.max(1, 16 - b.length))}${writeResult.meta.counts[b]} items (${formatBytes(writeResult.sizesBytes[b])})`,
+      ),
+      `  Episodes cached: ${writeResult.meta.episodesCachedCount} shows`,
     ].join('\n'),
   );
 }

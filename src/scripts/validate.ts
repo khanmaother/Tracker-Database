@@ -1,99 +1,137 @@
 import { readFile } from 'node:fs/promises';
 import {
-  ACTIVE_PATH,
-  COMPLETED_PATH,
   formatBytes,
+  getBucketPath,
+  getEpisodeShardPath,
+  listEpisodeShardIds,
   MAX_FILE_SIZE_BYTES,
   META_PATH,
   sha256,
   WARN_FILE_SIZE_BYTES,
 } from '../lib/storage.js';
 import {
-  isActiveStatus,
+  EPISODE_SHARD_COUNT,
+  getShowBucket,
   isItemStatus,
   isMediaType,
   makeItemKey,
+  SHOW_BUCKETS,
   type CatalogItem,
   type CatalogMap,
   type CatalogMeta,
+  type EpisodeShardMap,
+  type ShowBucket,
 } from '../types.js';
 
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const FILE_ID_REGEX = /^\d{3}$/;
 const MAX_ERRORS_TO_PRINT = 25;
 
 function validateItem(
   key: string,
   raw: unknown,
-  expectedBucket: 'active' | 'completed',
+  actualBucket: ShowBucket,
   errors: string[],
+  referencedEpisodes: Map<string, Set<string>>,
 ): void {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    errors.push(`[${expectedBucket}] Key "${key}" is not an object.`);
+    errors.push(`[${actualBucket}] Key "${key}" is not an object.`);
     return;
   }
 
   const item = raw as Partial<CatalogItem>;
 
   if (typeof item.id !== 'string' || item.id.trim() === '') {
-    errors.push(`[${expectedBucket}] "${key}": missing/invalid string "id".`);
+    errors.push(`[${actualBucket}] "${key}": missing/invalid string "id".`);
   }
 
   if (!isMediaType(item.type)) {
-    errors.push(`[${expectedBucket}] "${key}": invalid "type" (${String(item.type)}).`);
+    errors.push(`[${actualBucket}] "${key}": invalid "type" (${String(item.type)}).`);
   } else if (typeof item.id === 'string') {
     const expectedKey = makeItemKey(item.type, item.id);
     if (key !== expectedKey) {
-      errors.push(`[${expectedBucket}] Key "${key}" does not match expected "${expectedKey}".`);
+      errors.push(`[${actualBucket}] Key "${key}" does not match expected "${expectedKey}".`);
     }
   }
 
   if (typeof item.title !== 'string' || item.title.trim() === '') {
-    errors.push(`[${expectedBucket}] "${key}": missing/empty "title".`);
+    errors.push(`[${actualBucket}] "${key}": missing/empty "title".`);
   }
 
   if (!isItemStatus(item.status)) {
-    errors.push(`[${expectedBucket}] "${key}": invalid "status" (${String(item.status)}).`);
-  } else {
-    const shouldBeActive = isActiveStatus(item.status);
-    if (expectedBucket === 'active' && !shouldBeActive) {
-      errors.push(`[active] "${key}" has Ended status; should be in completed.json.`);
-    }
-    if (expectedBucket === 'completed' && shouldBeActive) {
-      errors.push(`[completed] "${key}" has status "${item.status}"; should be in active.json.`);
+    errors.push(`[${actualBucket}] "${key}": invalid "status" (${String(item.status)}).`);
+  } else if (item.nextRelease !== undefined) {
+    const expectedBucket = getShowBucket({
+      status: item.status,
+      nextRelease: item.nextRelease,
+    });
+    if (actualBucket !== expectedBucket) {
+      errors.push(
+        `[${actualBucket}] "${key}" belongs in "${expectedBucket}.json" (status=${item.status}, hasNextRelease=${item.nextRelease !== null}).`,
+      );
     }
   }
 
   if (item.platform !== null && typeof item.platform !== 'string') {
-    errors.push(`[${expectedBucket}] "${key}": "platform" must be string or null.`);
+    errors.push(`[${actualBucket}] "${key}": "platform" must be string or null.`);
+  }
+
+  if (item.language !== null && typeof item.language !== 'string') {
+    errors.push(`[${actualBucket}] "${key}": "language" must be string or null.`);
+  }
+
+  if (item.country !== null && typeof item.country !== 'string') {
+    errors.push(`[${actualBucket}] "${key}": "country" must be string or null.`);
+  }
+
+  if (item.showType !== null && typeof item.showType !== 'string') {
+    errors.push(`[${actualBucket}] "${key}": "showType" must be string or null.`);
+  }
+
+  if (!Array.isArray(item.genres) || !item.genres.every((g) => typeof g === 'string')) {
+    errors.push(`[${actualBucket}] "${key}": "genres" must be string[].`);
   }
 
   if (item.image !== null && typeof item.image !== 'string') {
-    errors.push(`[${expectedBucket}] "${key}": "image" must be string or null.`);
+    errors.push(`[${actualBucket}] "${key}": "image" must be string or null.`);
+  }
+
+  if (item.fileId !== null) {
+    if (typeof item.fileId !== 'string' || !FILE_ID_REGEX.test(item.fileId)) {
+      errors.push(`[${actualBucket}] "${key}": "fileId" must be 3-digit shard string or null.`);
+    } else {
+      let set = referencedEpisodes.get(item.fileId);
+      if (!set) {
+        set = new Set<string>();
+        referencedEpisodes.set(item.fileId, set);
+      }
+      set.add(key);
+    }
   }
 
   if (typeof item.updatedAt !== 'number' || !Number.isFinite(item.updatedAt) || item.updatedAt < 0) {
-    errors.push(`[${expectedBucket}] "${key}": invalid numeric "updatedAt".`);
+    errors.push(`[${actualBucket}] "${key}": invalid numeric "updatedAt".`);
   }
 
   if (item.nextRelease !== null) {
     const nr = item.nextRelease;
     if (!nr || typeof nr !== 'object' || Array.isArray(nr)) {
-      errors.push(`[${expectedBucket}] "${key}": "nextRelease" must be object or null.`);
+      errors.push(`[${actualBucket}] "${key}": "nextRelease" must be object or null.`);
     } else {
       if (nr.season !== null && typeof nr.season !== 'number') {
-        errors.push(`[${expectedBucket}] "${key}": nextRelease.season must be number or null.`);
+        errors.push(`[${actualBucket}] "${key}": nextRelease.season must be number or null.`);
       }
       if (nr.number !== null && typeof nr.number !== 'number') {
-        errors.push(`[${expectedBucket}] "${key}": nextRelease.number must be number or null.`);
+        errors.push(`[${actualBucket}] "${key}": nextRelease.number must be number or null.`);
       }
       if (typeof nr.title !== 'string' || nr.title.trim() === '') {
-        errors.push(`[${expectedBucket}] "${key}": nextRelease.title must be non-empty string.`);
+        errors.push(`[${actualBucket}] "${key}": nextRelease.title must be non-empty string.`);
       }
       if (typeof nr.date !== 'string' || !ISO_DATE_REGEX.test(nr.date)) {
-        errors.push(`[${expectedBucket}] "${key}": nextRelease.date must match YYYY-MM-DD.`);
+        errors.push(`[${actualBucket}] "${key}": nextRelease.date must match YYYY-MM-DD.`);
       }
       if (nr.timestamp !== null && typeof nr.timestamp !== 'string') {
-        errors.push(`[${expectedBucket}] "${key}": nextRelease.timestamp must be string or null.`);
+        errors.push(`[${actualBucket}] "${key}": nextRelease.timestamp must be string or null.`);
       }
     }
   }
@@ -103,62 +141,132 @@ async function main(): Promise<void> {
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  const [activeRaw, completedRaw, metaRaw] = await Promise.all([
-    readFile(ACTIVE_PATH, 'utf8'),
-    readFile(COMPLETED_PATH, 'utf8'),
-    readFile(META_PATH, 'utf8'),
-  ]);
-
-  const activeBytes = Buffer.byteLength(activeRaw, 'utf8');
-  const completedBytes = Buffer.byteLength(completedRaw, 'utf8');
+  const metaRaw = await readFile(META_PATH, 'utf8');
+  const meta = JSON.parse(metaRaw) as CatalogMeta;
   const metaBytes = Buffer.byteLength(metaRaw, 'utf8');
 
-  for (const [name, size] of [
-    ['active.json', activeBytes],
-    ['completed.json', completedBytes],
-  ] as const) {
-    if (size > MAX_FILE_SIZE_BYTES) {
-      errors.push(`${name} (${formatBytes(size)}) exceeds max safe size (${formatBytes(MAX_FILE_SIZE_BYTES)}).`);
-    } else if (size > WARN_FILE_SIZE_BYTES) {
-      warnings.push(`${name} (${formatBytes(size)}) is approaching GitHub's 50 MB warning threshold.`);
+  const seenKeys = new Map<string, ShowBucket>();
+  const referencedEpisodes = new Map<string, Set<string>>();
+  const actualCounts = {} as Record<ShowBucket, number>;
+  const actualSizes = {} as Record<ShowBucket, number>;
+  let actualEpisodesCached = 0;
+
+  for (const bucket of SHOW_BUCKETS) {
+    const raw = await readFile(getBucketPath(bucket), 'utf8');
+    const bytes = Buffer.byteLength(raw, 'utf8');
+    actualSizes[bucket] = bytes;
+
+    if (bytes > MAX_FILE_SIZE_BYTES) {
+      errors.push(
+        `shows/${bucket}.json (${formatBytes(bytes)}) exceeds max safe size (${formatBytes(MAX_FILE_SIZE_BYTES)}).`,
+      );
+    } else if (bytes > WARN_FILE_SIZE_BYTES) {
+      warnings.push(
+        `shows/${bucket}.json (${formatBytes(bytes)}) is approaching GitHub's 50 MB warning threshold.`,
+      );
+    }
+
+    const parsed = JSON.parse(raw) as CatalogMap;
+    const entries = Object.entries(parsed);
+    actualCounts[bucket] = entries.length;
+
+    for (const [key, value] of entries) {
+      const existingBucket = seenKeys.get(key);
+      if (existingBucket) {
+        errors.push(`Duplicate key "${key}" found in both "${existingBucket}" and "${bucket}".`);
+      } else {
+        seenKeys.set(key, bucket);
+      }
+
+      validateItem(key, value, bucket, errors, referencedEpisodes);
+      if (value && typeof value === 'object' && value.fileId !== null) {
+        actualEpisodesCached++;
+      }
+    }
+
+    const hash = sha256(raw);
+    if (meta.counts?.[bucket] !== entries.length) {
+      errors.push(
+        `meta.json counts.${bucket} (${meta.counts?.[bucket]}) !== actual (${entries.length}).`,
+      );
+    }
+    if (meta.hashes?.[bucket] !== hash) {
+      errors.push(`meta.json hashes.${bucket} does not match shows/${bucket}.json SHA-256.`);
     }
   }
 
-  const active = JSON.parse(activeRaw) as CatalogMap;
-  const completed = JSON.parse(completedRaw) as CatalogMap;
-  const meta = JSON.parse(metaRaw) as CatalogMeta;
-
-  const activeKeys = new Set<string>();
-  for (const [key, value] of Object.entries(active)) {
-    activeKeys.add(key);
-    validateItem(key, value, 'active', errors);
+  if (meta.shardCount !== EPISODE_SHARD_COUNT) {
+    errors.push(`meta.json shardCount (${meta.shardCount}) !== expected (${EPISODE_SHARD_COUNT}).`);
   }
-
-  for (const [key, value] of Object.entries(completed)) {
-    if (activeKeys.has(key)) {
-      errors.push(`Duplicate key "${key}" found in both active.json and completed.json.`);
-    }
-    validateItem(key, value, 'completed', errors);
-  }
-
-  const actualActiveCount = Object.keys(active).length;
-  const actualCompletedCount = Object.keys(completed).length;
-  const actualActiveHash = sha256(activeRaw);
-  const actualCompletedHash = sha256(completedRaw);
-
-  if (meta.counts?.active !== actualActiveCount) {
-    errors.push(`meta.json counts.active (${meta.counts?.active}) !== actual (${actualActiveCount}).`);
-  }
-  if (meta.counts?.completed !== actualCompletedCount) {
+  if (meta.episodesCachedCount !== actualEpisodesCached) {
     errors.push(
-      `meta.json counts.completed (${meta.counts?.completed}) !== actual (${actualCompletedCount}).`,
+      `meta.json episodesCachedCount (${meta.episodesCachedCount}) !== actual (${actualEpisodesCached}).`,
     );
   }
-  if (meta.hashes?.active !== actualActiveHash) {
-    errors.push('meta.json hashes.active does not match active.json SHA-256.');
+  if (!meta.platforms || typeof meta.platforms !== 'object' || Array.isArray(meta.platforms)) {
+    errors.push('meta.json is missing valid "platforms" summary map.');
   }
-  if (meta.hashes?.completed !== actualCompletedHash) {
-    errors.push('meta.json hashes.completed does not match completed.json SHA-256.');
+  if (!meta.showTypes || typeof meta.showTypes !== 'object' || Array.isArray(meta.showTypes)) {
+    errors.push('meta.json is missing valid "showTypes" summary map.');
+  }
+  if (!meta.genres || typeof meta.genres !== 'object' || Array.isArray(meta.genres)) {
+    errors.push('meta.json is missing valid "genres" summary map.');
+  }
+
+  // Validate episode shard files and cross-check every referenced fileId
+  const shardIdsOnDisk = await listEpisodeShardIds();
+  const shardSetOnDisk = new Set(shardIdsOnDisk);
+  let totalShardBytes = 0;
+  let totalEpisodeRecords = 0;
+  let totalEpisodesCount = 0;
+
+  for (const [fileId, expectedKeys] of referencedEpisodes.entries()) {
+    if (!shardSetOnDisk.has(fileId)) {
+      errors.push(
+        `Referenced episode shard data/shows/episodes/${fileId}.json is missing (${expectedKeys.size} show(s) reference it).`,
+      );
+    }
+  }
+
+  for (const fileId of shardIdsOnDisk) {
+    const raw = await readFile(getEpisodeShardPath(fileId), 'utf8');
+    const bytes = Buffer.byteLength(raw, 'utf8');
+    totalShardBytes += bytes;
+
+    if (bytes > MAX_FILE_SIZE_BYTES) {
+      errors.push(
+        `episodes/${fileId}.json (${formatBytes(bytes)}) exceeds max safe size (${formatBytes(MAX_FILE_SIZE_BYTES)}).`,
+      );
+    }
+
+    const shard = JSON.parse(raw) as EpisodeShardMap;
+    const expectedKeys = referencedEpisodes.get(fileId);
+    if (expectedKeys) {
+      for (const key of expectedKeys) {
+        if (!shard[key]) {
+          errors.push(`episodes/${fileId}.json is missing referenced show "${key}".`);
+        }
+      }
+    }
+
+    for (const [key, record] of Object.entries(shard)) {
+      totalEpisodeRecords++;
+      if (!record || typeof record !== 'object' || !Array.isArray(record.episodes)) {
+        errors.push(`episodes/${fileId}.json "${key}" has invalid episode record.`);
+        continue;
+      }
+      totalEpisodesCount += record.episodes.length;
+      for (const ep of record.episodes) {
+        if (typeof ep.t !== 'string' || ep.t.trim() === '') {
+          errors.push(`episodes/${fileId}.json "${key}" has episode with invalid title.`);
+          break;
+        }
+        if (ep.d !== null && (typeof ep.d !== 'string' || !ISO_DATE_REGEX.test(ep.d))) {
+          errors.push(`episodes/${fileId}.json "${key}" has episode with invalid date "${String(ep.d)}".`);
+          break;
+        }
+      }
+    }
   }
 
   for (const warning of warnings) {
@@ -179,9 +287,12 @@ async function main(): Promise<void> {
   console.log(
     [
       '[validate] PASSED',
-      `  active.json:    ${actualActiveCount} items (${formatBytes(activeBytes)})`,
-      `  completed.json: ${actualCompletedCount} items (${formatBytes(completedBytes)})`,
-      `  meta.json:      ${formatBytes(metaBytes)} (lastSyncedAt=${meta.lastSyncedAt})`,
+      ...SHOW_BUCKETS.map(
+        (b) =>
+          `  shows/${b}.json:${' '.repeat(Math.max(1, 16 - b.length))}${actualCounts[b]} items (${formatBytes(actualSizes[b])})`,
+      ),
+      `  shows/meta.json:      ${formatBytes(metaBytes)} (lastSyncedAt=${meta.lastSyncedAt})`,
+      `  episodes shards:      ${shardIdsOnDisk.length} files, ${totalEpisodeRecords} shows, ${totalEpisodesCount} episodes (${formatBytes(totalShardBytes)})`,
     ].join('\n'),
   );
 }

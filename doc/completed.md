@@ -47,7 +47,33 @@ Record of completed implementation and local verification work for `Tracker-Data
 ## Phase 8: GitHub Publication & Raw URL Verification
 - [x] Created public GitHub repository `khanmaother/Tracker-Database` (https://github.com/khanmaother/Tracker-Database) and pushed `main`
 - [x] Added [.gitattributes](../.gitattributes) enforcing LF line endings so `meta.json` SHA-256 hashes stay consistent across Windows and Linux
-- [x] Verified all three public Raw GitHub URLs return HTTP `200` with valid JSON:
-  - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/meta.json` (281 bytes)
-  - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/active.json` (21,846 items)
-  - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/completed.json` (70,233 items)
+- [x] Verified initial Raw GitHub URLs returned HTTP `200` with valid JSON
+
+## Phase 9: 5-Bucket `data/shows/` Layout & Sharded Episode Storage
+- [x] Refactored [src/types.ts](../src/types.ts) and [src/lib/storage.ts](../src/lib/storage.ts) to 5 buckets under `data/shows/` (`releasing`, `active`, `tbd`, `in-development`, `completed`) plus 200 deterministic episode shards (`data/shows/episodes/000.json`–`199.json`) referenced by `fileId`
+- [x] Added `getShowEpisodes()` and `fetchEpisodesById()` to [src/lib/tvmaze.ts](../src/lib/tvmaze.ts) and [src/providers/tvmazeProvider.ts](../src/providers/tvmazeProvider.ts)
+- [x] Created resumable [src/scripts/seed-episodes.ts](../src/scripts/seed-episodes.ts) (`npm run seed:episodes`) with checkpoint flushing and automatic skip of already-cached shows
+- [x] Updated [src/scripts/seed.ts](../src/scripts/seed.ts), [src/scripts/sync.ts](../src/scripts/sync.ts) (including stale `releasing.json` airdate rollover & on-demand episode caching for `completed` shows via `requested_items`), and [src/scripts/validate.ts](../src/scripts/validate.ts)
+- [x] Migrated all 92,079 shows into `data/shows/`:
+  - `releasing.json`: 1,009 items (350.0 KB)
+  - `active.json`: 13,451 items (3.10 MB)
+  - `tbd.json`: 5,514 items (1.34 MB)
+  - `in-development.json`: 1,872 items (406.6 KB)
+  - `completed.json`: 70,233 items (16.03 MB)
+- [x] Verified `npm run typecheck`, `npm run seed:episodes -- --buckets=releasing --limit=20 --save-every=10` (20 shows / 5,382 episodes / 292.0 KB), and `npm run validate` (PASSED)
+
+## Phase 10: Platform/Language Filter Config & Frontend Integration Doc
+- [x] Created [config/tv-filter.json](../config/tv-filter.json) (`languages: []` unrestricted, `countries: []` unrestricted, 86 US-popular TVmaze platform names verified against exact TVmaze spellings) and [src/lib/filter.ts](../src/lib/filter.ts)
+- [x] Added `language`, `country`, and `meta.platforms` summary counts to [src/types.ts](../src/types.ts), [src/lib/tvmaze.ts](../src/lib/tvmaze.ts), [src/providers/tvmazeProvider.ts](../src/providers/tvmazeProvider.ts), [src/lib/storage.ts](../src/lib/storage.ts), and [src/scripts/validate.ts](../src/scripts/validate.ts)
+- [x] Wired `config/tv-filter.json` into [src/scripts/seed.ts](../src/scripts/seed.ts) (with `--no-filter` override; Firestore `requested_items` in `sync.ts` always bypasses this filter)
+- [x] Wrote [doc/frontend-integration.md](./frontend-integration.md) documenting raw URLs, IndexedDB/AsyncStorage caching, platform/language/country filtering, episode shard lookups + live TVmaze fallback, on-demand `requested_items` contract, Firestore security rule requirements, and FCM topic payloads
+- [x] Added `showType`, `genres`, `showTypes: []` config filter, and `meta.showTypes` / `meta.genres` summaries
+- [x] Re-seeded curated catalog (`npm run seed` in 223.1s, 399 requests, 0 errors; 23,548 kept / 68,542 filtered out):
+  - `shows/releasing.json`: 403 items (171.5 KB)
+  - `shows/active.json`: 2,885 items (920.7 KB)
+  - `shows/tbd.json`: 2,178 items (717.4 KB)
+  - `shows/in-development.json`: 822 items (227.1 KB)
+  - `shows/completed.json`: 17,260 items (5.31 MB)
+  - `shows/meta.json`: 3.2 KB (includes `platforms`, `showTypes`, and `genres` summary maps)
+- [x] Seeded all `releasing` bucket episode histories (`npm run seed:episodes -- --buckets=releasing` in 224.1s, 403 requests, 0 failures): 169 shards, 403 shows, 139,108 episodes (8.13 MB)
+- [x] Verified `npm run typecheck` and `npm run validate` (PASSED) and pushed to `khanmaother/Tracker-Database` (`main`)

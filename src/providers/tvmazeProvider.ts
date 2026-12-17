@@ -1,5 +1,11 @@
 import { TvMazeClient, type TvMazeEpisode, type TvMazeShow } from '../lib/tvmaze.js';
-import type { CatalogItem, ItemStatus, MediaType, NextRelease } from '../types.js';
+import type {
+  CatalogItem,
+  CompactEpisode,
+  ItemStatus,
+  MediaType,
+  NextRelease,
+} from '../types.js';
 import type { MediaProvider } from './provider.js';
 
 export function normalizeTvMazeStatus(status: string | null | undefined): ItemStatus {
@@ -34,19 +40,40 @@ export function mapTvMazeEpisodeToNextRelease(
   };
 }
 
+export function mapTvMazeEpisodeToCompact(episode: TvMazeEpisode): CompactEpisode {
+  const trimmedTitle = episode.name?.trim();
+  const trimmedDate = episode.airdate?.trim();
+  return {
+    s: typeof episode.season === 'number' ? episode.season : null,
+    n: typeof episode.number === 'number' ? episode.number : null,
+    t: trimmedTitle && trimmedTitle.length > 0 ? trimmedTitle : 'TBA',
+    d: trimmedDate && trimmedDate.length > 0 ? trimmedDate : null,
+  };
+}
+
 export function mapTvMazeShowToCatalogItem(
   show: TvMazeShow,
-  overrideNextRelease?: NextRelease | null,
+  options: {
+    overrideNextRelease?: NextRelease | null;
+    fileId?: string | null;
+  } = {},
 ): CatalogItem {
   const status = normalizeTvMazeStatus(show.status);
   const platform = show.webChannel?.name?.trim() || show.network?.name?.trim() || null;
+  const language = show.language?.trim() || null;
+  const country =
+    show.webChannel?.country?.code?.trim() || show.network?.country?.code?.trim() || null;
+  const showType = show.type?.trim() || null;
+  const genres = Array.isArray(show.genres)
+    ? show.genres.map((g) => g.trim()).filter(Boolean)
+    : [];
   const image = show.image?.medium || show.image?.original || null;
 
   const nextRelease =
     status === 'Ended'
       ? null
-      : overrideNextRelease !== undefined
-        ? overrideNextRelease
+      : options.overrideNextRelease !== undefined
+        ? options.overrideNextRelease
         : mapTvMazeEpisodeToNextRelease(show._embedded?.nextepisode);
 
   const updatedAt =
@@ -60,8 +87,13 @@ export function mapTvMazeShowToCatalogItem(
     title: show.name.trim(),
     status,
     platform,
+    language,
+    country,
+    showType,
+    genres,
     image,
     nextRelease,
+    fileId: options.fileId ?? null,
     updatedAt,
   };
 }
@@ -78,6 +110,12 @@ export class TvMazeProvider implements MediaProvider {
     const show = await this.client.getShowWithNextEpisode(id);
     if (!show) return null;
     return mapTvMazeShowToCatalogItem(show);
+  }
+
+  async fetchEpisodesById(id: string): Promise<CompactEpisode[] | null> {
+    const episodes = await this.client.getShowEpisodes(id);
+    if (!episodes) return null;
+    return episodes.map(mapTvMazeEpisodeToCompact);
   }
 
   async fetchDeltaUpdates(): Promise<Record<string, number>> {

@@ -1,12 +1,15 @@
 # Tracker-Database — Next Steps & Launch Checklist
 
-All core scaffolding, pipeline scripts, validation, and GitHub Actions workflow files are complete (see [completed.md](./completed.md)).
+Core scaffolding, 5-bucket `data/shows/` pipeline, sharded episode storage, validation, and GitHub Actions workflow are implemented (see [completed.md](./completed.md)).
 
 ## Launch Steps
 
-- [x] **Run full initial catalog seed** (Completed — 92,079 shows: 21,846 active at 4.88 MB, 70,233 completed at 15.09 MB; `npm run validate` passed)
-- [x] **Create public GitHub repository & push initial commit** (Completed — https://github.com/khanmaother/Tracker-Database)
-- [x] **Verify public Raw GitHub URLs** (Completed — HTTP 200 valid JSON verified for `meta.json`, `active.json`, and `completed.json`)
+- [x] **Run curated initial catalog seed** (23,548 US-platform shows with `showType`, `genres`, `language`, `country` across 5 `data/shows/` buckets; `npm run validate` passed)
+- [x] **Seed `releasing` bucket episode histories** (All 403 releasing shows / 139,108 episodes across 169 shards, 8.13 MB total)
+- [x] **Push 5-bucket layout, `config/tv-filter.json`, episode shards, and `doc/frontend-integration.md` to GitHub** (https://github.com/khanmaother/Tracker-Database)
+- [ ] **Optional: Backfill remaining non-ended episode histories (`npm run seed:episodes`)**
+  - Remaining non-ended shows (`active` + `tbd` + `in-development`): 5,885 shows (~52 min total; resumable with checkpoints every 100 shows).
+  - Run `npm run validate` and push `data/shows/`.
 - [ ] **Configure Firebase backend touchpoints (Spark free plan)**
   - Enable **Cloud Firestore** and **Cloud Messaging (FCM)** in the Firebase Console.
   - Generate a Firebase Admin Service Account private key JSON (**Project Settings → Service accounts → Generate new private key**).
@@ -19,6 +22,7 @@ All core scaffolding, pipeline scripts, validation, and GitHub Actions workflow 
 
 ## Future Expansion Steps (Post-v1)
 
-- [ ] **Add Books provider (`type: "book"`)** — Implement `MediaProvider` in `src/providers/` (e.g., Open Library / Hardcover / Google Books) and register it in `createProviders()`.
+- [ ] **Add Movies provider (`type: "movie"`)** — Integrate TMDB (theatrical & digital release dates) under `data/movies/` (`upcoming.json`, `released.json`, `meta.json`) using `movie_<id>` keys (no episode shards needed).
+- [ ] **Add Books provider (`type: "book"`)** — Implement `MediaProvider` in `src/providers/` and store under `data/books/`.
 - [ ] **Add Anime / Manga providers (`type: "anime" | "manga"`)** — Implement `MediaProvider` and register in `createProviders()`.
-- [ ] **Share schema types with frontend** — Import or copy `src/types.ts` into the React Native / web app so client catalog parsing and `requested_items` writes stay strictly typed.
+- [ ] **Share schema types with frontend** — Import or copy `src/types.ts` into the React / React Native app.
