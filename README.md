@@ -42,7 +42,7 @@ npm run typecheck
 npm run seed
 
 # Resumably seed full episode release lists into data/shows/episodes/000..199.json
-# Defaults to non-ended buckets (releasing, active, tbd, in-development)
+# Defaults to releasing, active, and tbd (skips in-development & 0-episode shows)
 npm run seed:episodes
 
 # Seed only releasing shows first (~10 min) or test with a limit:

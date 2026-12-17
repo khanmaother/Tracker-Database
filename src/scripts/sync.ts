@@ -1,3 +1,4 @@
+import { loadTvFilterConfig, matchesTvFilter } from '../lib/filter.js';
 import { buildNotificationCopy, FirebaseBridge } from '../lib/firebase.js';
 import {
   findShowInBuckets,
@@ -18,9 +19,12 @@ import {
   SHOW_BUCKETS,
   type CatalogItem,
   type EpisodeShardMap,
+  type MediaType,
   type ReleaseNotificationEvent,
   type ShowBucket,
 } from '../types.js';
+
+const MAX_NEW_SHOW_INSPECTIONS_PER_RUN = 500;
 
 interface SyncArgs {
   dryRun: boolean;
@@ -111,7 +115,7 @@ async function cacheShowEpisodes(
   dirtyShards: Set<string>,
 ): Promise<boolean> {
   const episodes = await provider.fetchEpisodesById(item.id);
-  if (episodes === null) {
+  if (episodes === null || episodes.length === 0) {
     return false;
   }
 
@@ -133,6 +137,13 @@ async function cacheShowEpisodes(
   return true;
 }
 
+function shouldCacheEpisodesForItem(item: CatalogItem, targetBucket: ShowBucket): boolean {
+  if (item.fileId !== null) return true;
+  if (targetBucket === 'completed') return false;
+  if (targetBucket === 'in-development') return item.nextRelease !== null;
+  return true;
+}
+
 async function main(): Promise<void> {
   const startedAt = Date.now();
   const args = parseArgs(process.argv.slice(2));
@@ -142,10 +153,14 @@ async function main(): Promise<void> {
     `[sync] Starting daily 5-bucket sync (date=${todayUtc}, dryRun=${args.dryRun}, noFirebase=${args.noFirebase})`,
   );
 
-  const { buckets } = await loadShowBuckets();
+  const { buckets, meta } = await loadShowBuckets();
+  const filter = await loadTvFilterConfig();
   const providers = createProviders();
   const shardCache = new Map<string, EpisodeShardMap>();
   const dirtyShards = new Set<string>();
+  const updatedMaxSeenIds: Partial<Record<MediaType, number>> = {
+    ...(meta?.maxSeenIds ?? {}),
+  };
 
   let firebase: FirebaseBridge | null = null;
   if (!args.noFirebase) {
@@ -167,6 +182,9 @@ async function main(): Promise<void> {
     staleReleasingCandidates: 0,
     deltaUpdated: 0,
     deltaFailed: 0,
+    newShowsInspected: 0,
+    newShowsAdded: 0,
+    newShowsFilteredOut: 0,
     episodesUpdated: 0,
     bucketTransitions: 0,
     notificationsQueued: 0,
@@ -267,18 +285,42 @@ async function main(): Promise<void> {
       { key: string; id: string; previous: CatalogItem; sourceBucket: ShowBucket }
     >();
 
+    // Determine highest previously seen numeric ID for brand-new show discovery
+    let prevMaxId = updatedMaxSeenIds[mediaType] ?? 0;
+    if (prevMaxId === 0) {
+      for (const bucket of SHOW_BUCKETS) {
+        for (const item of Object.values(buckets[bucket])) {
+          if (item.type !== mediaType) continue;
+          const n = Number(item.id);
+          if (Number.isInteger(n) && n > prevMaxId) prevMaxId = n;
+        }
+      }
+    }
+
+    const newShowIds: number[] = [];
+
     for (const [remoteId, remoteUpdatedAt] of Object.entries(remoteUpdates)) {
       const key = makeItemKey(mediaType, remoteId);
       const found = findShowInBuckets(buckets, key);
-      if (found && remoteUpdatedAt > found.item.updatedAt) {
-        candidateMap.set(key, {
-          key,
-          id: remoteId,
-          previous: found.item,
-          sourceBucket: found.bucket,
-        });
+      if (found) {
+        if (remoteUpdatedAt > found.item.updatedAt) {
+          candidateMap.set(key, {
+            key,
+            id: remoteId,
+            previous: found.item,
+            sourceBucket: found.bucket,
+          });
+        }
+        continue;
+      }
+
+      const numericId = Number(remoteId);
+      if (prevMaxId > 0 && Number.isInteger(numericId) && numericId > prevMaxId) {
+        newShowIds.push(numericId);
       }
     }
+
+    newShowIds.sort((a, b) => a - b);
 
     // Also refresh releasing shows whose scheduled nextRelease date has already passed
     for (const [key, item] of Object.entries(buckets.releasing)) {
@@ -320,8 +362,7 @@ async function main(): Promise<void> {
         }
 
         const targetBucket = getShowBucket(updated);
-        const shouldRefreshEpisodes = targetBucket !== 'completed' || updated.fileId !== null;
-        if (shouldRefreshEpisodes) {
+        if (shouldCacheEpisodesForItem(updated, targetBucket)) {
           const cached = await cacheShowEpisodes(key, updated, provider, shardCache, dirtyShards);
           if (cached) stats.episodesUpdated++;
         }
@@ -341,6 +382,50 @@ async function main(): Promise<void> {
         console.log(`[sync] Delta progress (${mediaType}): ${i + 1}/${candidates.length}`);
       }
     }
+
+    // Step 2b: Auto-discover brand-new shows (id > prevMaxId) matching config/tv-filter.json
+    if (newShowIds.length > 0) {
+      const batch = newShowIds.slice(0, MAX_NEW_SHOW_INSPECTIONS_PER_RUN);
+      console.log(
+        `[sync] Inspecting ${batch.length} brand-new "${mediaType}" show ID(s) above #${prevMaxId} (total new=${newShowIds.length})...`,
+      );
+
+      let highestProcessedId = prevMaxId;
+      for (const numericId of batch) {
+        const idStr = String(numericId);
+        const key = makeItemKey(mediaType, idStr);
+        try {
+          const newItem = await provider.fetchById(idStr);
+          stats.newShowsInspected++;
+          highestProcessedId = Math.max(highestProcessedId, numericId);
+
+          if (!newItem) {
+            continue;
+          }
+
+          if (filter.isActive && !matchesTvFilter(newItem, filter)) {
+            stats.newShowsFilteredOut++;
+            continue;
+          }
+
+          const targetBucket = getShowBucket(newItem);
+          if (shouldCacheEpisodesForItem(newItem, targetBucket)) {
+            const cached = await cacheShowEpisodes(key, newItem, provider, shardCache, dirtyShards);
+            if (cached) stats.episodesUpdated++;
+          }
+
+          upsertShowInBuckets(buckets, key, newItem, targetBucket);
+          stats.newShowsAdded++;
+        } catch (err) {
+          stats.deltaFailed++;
+          console.error(`[sync] Failed inspecting new show ${key}: ${(err as Error).message}`);
+        }
+      }
+
+      if (highestProcessedId > (updatedMaxSeenIds[mediaType] ?? 0)) {
+        updatedMaxSeenIds[mediaType] = highestProcessedId;
+      }
+    }
   }
 
   stats.notificationsQueued = notifications.length;
@@ -357,6 +442,7 @@ async function main(): Promise<void> {
   const writeResult = await writeShowBuckets(buckets, {
     dryRun: args.dryRun,
     forceMetaTouch: shardsWritten > 0,
+    maxSeenIds: updatedMaxSeenIds,
   });
   for (const warning of writeResult.warnings) {
     console.warn(`[sync] ${warning}`);
@@ -396,6 +482,7 @@ async function main(): Promise<void> {
       `[sync] Completed in ${elapsedSec}s (changed=${writeResult.changed}, shardsWritten=${shardsWritten}, dryRun=${args.dryRun})`,
       `  Requests:      ingested=${stats.requestsIngested}, enrichedEpisodes=${stats.requestsEnrichedEpisodes}, existing=${stats.requestsSkippedExisting}, invalid=${stats.requestsDeletedInvalid}, transientErrors=${stats.requestsFailedTransient}`,
       `  Delta sync:    candidates=${stats.deltaCandidates}, updated=${stats.deltaUpdated}, episodesUpdated=${stats.episodesUpdated}, transitions=${stats.bucketTransitions}, failed=${stats.deltaFailed}`,
+      `  New shows:     inspected=${stats.newShowsInspected}, added=${stats.newShowsAdded}, filteredOut=${stats.newShowsFilteredOut}`,
       `  Notifications: queued=${stats.notificationsQueued}, sent=${stats.notificationsSent}, failed=${stats.notificationsFailed}`,
       ...SHOW_BUCKETS.map(
         (b) =>

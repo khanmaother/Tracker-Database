@@ -212,6 +212,9 @@ async function main(): Promise<void> {
   if (!meta.genres || typeof meta.genres !== 'object' || Array.isArray(meta.genres)) {
     errors.push('meta.json is missing valid "genres" summary map.');
   }
+  if (!meta.maxSeenIds || typeof meta.maxSeenIds !== 'object' || Array.isArray(meta.maxSeenIds)) {
+    errors.push('meta.json is missing valid "maxSeenIds" map.');
+  }
 
   // Validate episode shard files and cross-check every referenced fileId
   const shardIdsOnDisk = await listEpisodeShardIds();
@@ -254,6 +257,9 @@ async function main(): Promise<void> {
       if (!record || typeof record !== 'object' || !Array.isArray(record.episodes)) {
         errors.push(`episodes/${fileId}.json "${key}" has invalid episode record.`);
         continue;
+      }
+      if (record.episodes.length === 0) {
+        errors.push(`episodes/${fileId}.json "${key}" has empty episodes array (should not be cached).`);
       }
       totalEpisodesCount += record.episodes.length;
       for (const ep of record.episodes) {

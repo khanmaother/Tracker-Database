@@ -9,6 +9,7 @@ import {
   type CatalogMap,
   type CatalogMeta,
   type EpisodeShardMap,
+  type MediaType,
   type ShowBucket,
   type ShowBucketsMap,
   type ShowEpisodeRecord,
@@ -281,12 +282,18 @@ export interface WriteBucketsResult {
 
 export async function writeShowBuckets(
   buckets: ShowBucketsMap,
-  options: { dryRun?: boolean; nowSeconds?: number; forceMetaTouch?: boolean } = {},
+  options: {
+    dryRun?: boolean;
+    nowSeconds?: number;
+    forceMetaTouch?: boolean;
+    maxSeenIds?: Partial<Record<MediaType, number>>;
+  } = {},
 ): Promise<WriteBucketsResult> {
   const {
     dryRun = false,
     nowSeconds = Math.floor(Date.now() / 1000),
     forceMetaTouch = false,
+    maxSeenIds: incomingMaxSeenIds,
   } = options;
 
   const serialized = {} as Record<ShowBucket, string>;
@@ -358,6 +365,31 @@ export async function writeShowBuckets(
     (await fileExists(META_PATH)) &&
     (await Promise.all(SHOW_BUCKETS.map((b) => fileExists(getBucketPath(b))))).every(Boolean);
 
+  // Compute monotonically non-decreasing maxSeenIds across buckets, existing meta, and incoming values
+  const maxSeenIds: Partial<Record<MediaType, number>> = {
+    ...(existingMeta?.maxSeenIds ?? {}),
+  };
+  for (const bucket of SHOW_BUCKETS) {
+    for (const item of Object.values(buckets[bucket])) {
+      const numericId = Number(item.id);
+      if (Number.isInteger(numericId) && numericId > (maxSeenIds[item.type] ?? 0)) {
+        maxSeenIds[item.type] = numericId;
+      }
+    }
+  }
+  if (incomingMaxSeenIds) {
+    for (const [typeKey, val] of Object.entries(incomingMaxSeenIds)) {
+      const mediaType = typeKey as MediaType;
+      if (typeof val === 'number' && Number.isInteger(val) && val > (maxSeenIds[mediaType] ?? 0)) {
+        maxSeenIds[mediaType] = val;
+      }
+    }
+  }
+
+  const maxSeenIdsChanged =
+    !existingMeta?.maxSeenIds ||
+    JSON.stringify(existingMeta.maxSeenIds) !== JSON.stringify(maxSeenIds);
+
   const hashesChanged =
     !allFilesExist ||
     !existingMeta ||
@@ -366,6 +398,7 @@ export async function writeShowBuckets(
     !existingMeta.platforms ||
     !existingMeta.showTypes ||
     !existingMeta.genres ||
+    maxSeenIdsChanged ||
     SHOW_BUCKETS.some((bucket) => existingMeta.hashes?.[bucket] !== hashes[bucket]);
 
   const changed = hashesChanged || forceMetaTouch;
@@ -380,6 +413,7 @@ export async function writeShowBuckets(
         platforms,
         showTypes,
         genres,
+        maxSeenIds,
       }
     : existingMeta!;
 

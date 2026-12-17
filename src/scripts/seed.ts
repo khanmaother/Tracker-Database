@@ -185,6 +185,7 @@ async function main(): Promise<void> {
   let totalShows = 0;
   let keptShows = 0;
   let filteredOutShows = 0;
+  let maxSeenTvId = 0;
 
   while (args.maxPages === null || page < args.maxPages) {
     const shows = await client.getShowsPage(page);
@@ -195,6 +196,9 @@ async function main(): Promise<void> {
 
     for (const show of shows) {
       totalShows++;
+      if (show.id > maxSeenTvId) {
+        maxSeenTvId = show.id;
+      }
       const id = String(show.id);
       const key = makeItemKey('tv', id);
       const preloadedNext = scheduleNextByShowId.get(id) ?? null;
@@ -274,7 +278,10 @@ async function main(): Promise<void> {
     );
   }
 
-  const writeResult = await writeShowBuckets(buckets, { dryRun: args.dryRun });
+  const writeResult = await writeShowBuckets(buckets, {
+    dryRun: args.dryRun,
+    maxSeenIds: maxSeenTvId > 0 ? { tv: maxSeenTvId } : undefined,
+  });
   for (const warning of writeResult.warnings) {
     console.warn(`[seed] ${warning}`);
   }

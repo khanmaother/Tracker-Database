@@ -7,8 +7,8 @@ Core scaffolding, 5-bucket `data/shows/` pipeline, sharded episode storage, vali
 - [x] **Run curated initial catalog seed** (23,548 US-platform shows with `showType`, `genres`, `language`, `country` across 5 `data/shows/` buckets; `npm run validate` passed)
 - [x] **Seed `releasing` bucket episode histories** (All 403 releasing shows / 139,108 episodes across 169 shards, 8.13 MB total)
 - [x] **Push 5-bucket layout, `config/tv-filter.json`, episode shards, and `doc/frontend-integration.md` to GitHub** (https://github.com/khanmaother/Tracker-Database)
-- [ ] **Optional: Backfill remaining non-ended episode histories (`npm run seed:episodes`)**
-  - Remaining non-ended shows (`active` + `tbd` + `in-development`): 5,885 shows (~52 min total; resumable with checkpoints every 100 shows).
+- [ ] **Optional: Backfill remaining episode histories (`npm run seed:episodes`)**
+  - Remaining `active` + `tbd` shows: 5,063 shows (~45 min total; resumable with checkpoints every 100 shows; skips `in-development` and 0-episode shows by default).
   - Run `npm run validate` and push `data/shows/`.
 - [ ] **Configure Firebase backend touchpoints (Spark free plan)**
   - Enable **Cloud Firestore** and **Cloud Messaging (FCM)** in the Firebase Console.

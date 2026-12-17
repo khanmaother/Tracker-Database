@@ -25,6 +25,12 @@ export const NON_ENDED_BUCKETS: readonly ShowBucket[] = [
   'in-development',
 ] as const;
 
+export const EPISODE_SEED_DEFAULT_BUCKETS: readonly ShowBucket[] = [
+  'releasing',
+  'active',
+  'tbd',
+] as const;
+
 export const EPISODE_SHARD_COUNT = 200;
 
 export interface NextRelease {
@@ -99,6 +105,8 @@ export interface CatalogMeta {
   showTypes: Record<string, number>;
   /** Genre tags sorted by count (e.g. Drama, Comedy, Action) */
   genres: Record<string, number>;
+  /** Highest provider-specific numeric ID seen (used to auto-discover brand-new shows during daily sync) */
+  maxSeenIds: Partial<Record<MediaType, number>>;
 }
 
 export interface RequestedItem {

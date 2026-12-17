@@ -77,3 +77,9 @@ Record of completed implementation and local verification work for `Tracker-Data
   - `shows/meta.json`: 3.2 KB (includes `platforms`, `showTypes`, and `genres` summary maps)
 - [x] Seeded all `releasing` bucket episode histories (`npm run seed:episodes -- --buckets=releasing` in 224.1s, 403 requests, 0 failures): 169 shards, 403 shows, 139,108 episodes (8.13 MB)
 - [x] Verified `npm run typecheck` and `npm run validate` (PASSED) and pushed to `khanmaother/Tracker-Database` (`main`)
+
+## Phase 11: Auto-Discovery of Brand-New Shows & Empty-Episode Guards
+- [x] Added `maxSeenIds` tracking to [src/types.ts](../src/types.ts), [src/lib/storage.ts](../src/lib/storage.ts), [src/scripts/seed.ts](../src/scripts/seed.ts), and [src/scripts/sync.ts](../src/scripts/sync.ts) so daily sync auto-discovers brand-new TVmaze shows (`id > maxSeenIds.tv`) matching `config/tv-filter.json`
+- [x] Updated [src/scripts/seed-episodes.ts](../src/scripts/seed-episodes.ts) to default to `releasing,active,tbd` (skipping `in-development`) and skip caching shows with `0` episodes
+- [x] Updated [src/scripts/sync.ts](../src/scripts/sync.ts) to avoid empty `episodes: []` writes and skip `/episodes` calls for `in-development` shows without a `nextRelease`, and added empty-shard + `maxSeenIds` validation in [src/scripts/validate.ts](../src/scripts/validate.ts)
+- [x] Initialized `meta.maxSeenIds.tv = 96607` and verified `npm run typecheck`, `npm run validate`, and `npm run sync:dry` (55 delta updates, 45 episodes refreshed, 8 bucket transitions, 0 failures)

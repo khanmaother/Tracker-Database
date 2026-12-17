@@ -8,8 +8,8 @@ import {
 import { TvMazeProvider } from '../providers/tvmazeProvider.js';
 import {
   computeEpisodeFileId,
+  EPISODE_SEED_DEFAULT_BUCKETS,
   isShowBucket,
-  NON_ENDED_BUCKETS,
   SHOW_BUCKETS,
   type EpisodeShardMap,
   type ShowBucket,
@@ -24,7 +24,7 @@ interface SeedEpisodesArgs {
 }
 
 function parseArgs(argv: string[]): SeedEpisodesArgs {
-  let buckets: ShowBucket[] = [...NON_ENDED_BUCKETS];
+  let buckets: ShowBucket[] = [...EPISODE_SEED_DEFAULT_BUCKETS];
   let limit: number | null = null;
   let saveEvery = 100;
   let force = false;
@@ -72,7 +72,7 @@ function parseArgs(argv: string[]): SeedEpisodesArgs {
           'Automatically skips shows that already have a cached fileId (unless --force is passed).',
           '',
           'Options:',
-          '  --buckets=<list|all>  Comma-separated buckets (default: releasing,active,tbd,in-development)',
+          '  --buckets=<list|all>  Comma-separated buckets (default: releasing,active,tbd)',
           '  --limit=<n>           Fetch at most n shows in this run',
           '  --save-every=<n>      Flush modified shards & index files every n shows (default: 100)',
           '  --force               Re-fetch episodes even if fileId is already set',
@@ -141,6 +141,7 @@ async function main(): Promise<void> {
 
   let processed = 0;
   let cached = 0;
+  let skippedEmpty = 0;
   let totalEpisodes = 0;
   let failed = 0;
 
@@ -151,7 +152,7 @@ async function main(): Promise<void> {
 
     try {
       const episodes = await provider.fetchEpisodesById(item.id);
-      if (episodes !== null) {
+      if (episodes !== null && episodes.length > 0) {
         let shard = shardCache.get(fileId);
         if (!shard) {
           shard = await readEpisodeShard(fileId);
@@ -169,6 +170,8 @@ async function main(): Promise<void> {
         item.fileId = fileId;
         cached++;
         totalEpisodes += episodes.length;
+      } else if (episodes !== null) {
+        skippedEmpty++;
       } else {
         console.warn(`[seed:episodes] 404 episodes for ${key} (${item.title}) — skipping.`);
       }
@@ -186,14 +189,14 @@ async function main(): Promise<void> {
       const rate = processed / Math.max(0.1, (Date.now() - startedAt) / 1000);
       const etaMin = (remaining / Math.max(0.01, rate) / 60).toFixed(1);
       console.log(
-        `[seed:episodes] Checkpoint ${processed}/${targetCount} (cached=${cached}, episodes=${totalEpisodes}, failed=${failed}, shardsWritten=${flushed.shardsWritten}, batchSize=${formatBytes(flushed.totalShardBytes)}, elapsed=${elapsedSec}s, ETA=${etaMin}m)`,
+        `[seed:episodes] Checkpoint ${processed}/${targetCount} (cached=${cached}, skippedEmpty=${skippedEmpty}, episodes=${totalEpisodes}, failed=${failed}, shardsWritten=${flushed.shardsWritten}, batchSize=${formatBytes(flushed.totalShardBytes)}, elapsed=${elapsedSec}s, ETA=${etaMin}m)`,
       );
     }
   }
 
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   console.log(
-    `[seed:episodes] Done in ${elapsedSec}s (${provider.client.totalRequests} requests): cached=${cached}, episodes=${totalEpisodes}, failed=${failed}, remainingInBuckets=${queue.length - processed}`,
+    `[seed:episodes] Done in ${elapsedSec}s (${provider.client.totalRequests} requests): cached=${cached}, skippedEmpty=${skippedEmpty}, episodes=${totalEpisodes}, failed=${failed}, remainingInBuckets=${queue.length - processed}`,
   );
 }
 
