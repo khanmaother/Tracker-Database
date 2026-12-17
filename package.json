@@ -1,0 +1,25 @@
+{
+  "name": "tracker-database",
+  "version": "1.0.0",
+  "description": "Zero-cost public catalog database and daily delta-sync pipeline for media tracking.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "seed": "tsx src/scripts/seed.ts",
+    "sync": "tsx src/scripts/sync.ts",
+    "sync:dry": "tsx src/scripts/sync.ts --dry-run --no-firebase",
+    "validate": "tsx src/scripts/validate.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

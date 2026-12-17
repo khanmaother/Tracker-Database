@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets
+.env
+.env.*
+*.local
+serviceAccountKey.json
+*firebase-adminsdk*.json
+
+# Temporary seed checkpoints & logs
+.seed-checkpoint.json
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db

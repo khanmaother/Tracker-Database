@@ -1,0 +1,80 @@
+name: Daily Catalog Sync
+
+on:
+  schedule:
+    # Runs once daily at 06:00 UTC (avoids midnight UTC GitHub Actions congestion)
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run without writing files, clearing Firestore requests, or sending FCM notifications'
+        required: false
+        default: false
+        type: boolean
+      skip_firebase:
+        description: 'Skip Firestore queue ingestion and FCM broadcasts'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-daily
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run daily delta sync
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ "${{ inputs.skip_firebase }}" = "true" ]; then
+            ARGS="$ARGS --no-firebase"
+          fi
+          npm run sync -- $ARGS
+
+      - name: Validate catalog data
+        if: ${{ !inputs.dry_run }}
+        run: npm run validate
+
+      - name: Commit and push data changes
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [ -z "$(git status --porcelain data/)" ]; then
+            echo "No changes in data/ — skipping commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add data/
+          git commit -m "chore(data): daily sync $(date -u +'%Y-%m-%d')"
+          git push
