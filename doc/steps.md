@@ -5,9 +5,8 @@ All core scaffolding, pipeline scripts, validation, and GitHub Actions workflow 
 ## Launch Steps
 
 - [x] **Run full initial catalog seed** (Completed — 92,079 shows: 21,846 active at 4.88 MB, 70,233 completed at 15.09 MB; `npm run validate` passed)
-- [ ] **Create public GitHub repository & push initial commit**
-  - Create a public GitHub repository named `Tracker-Database`.
-  - Add remote and push `main` (`git add . && git commit -m "feat: initial Tracker-Database pipeline and catalog" && git push -u origin main`).
+- [x] **Create public GitHub repository & push initial commit** (Completed — https://github.com/khanmaother/Tracker-Database)
+- [x] **Verify public Raw GitHub URLs** (Completed — HTTP 200 valid JSON verified for `meta.json`, `active.json`, and `completed.json`)
 - [ ] **Configure Firebase backend touchpoints (Spark free plan)**
   - Enable **Cloud Firestore** and **Cloud Messaging (FCM)** in the Firebase Console.
   - Generate a Firebase Admin Service Account private key JSON (**Project Settings → Service accounts → Generate new private key**).
@@ -17,11 +16,6 @@ All core scaffolding, pipeline scripts, validation, and GitHub Actions workflow 
   - Open **Actions → Daily Catalog Sync → Run workflow**.
   - Run once with `dry_run: true` and verify logs are clean.
   - Run once with `dry_run: false` and confirm conditional commit behavior works cleanly.
-- [ ] **Verify public Raw GitHub URLs**
-  - Confirm valid JSON responses from:
-    - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/meta.json`
-    - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/active.json`
-    - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/completed.json`
 
 ## Future Expansion Steps (Post-v1)
 

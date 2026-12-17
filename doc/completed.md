@@ -43,3 +43,11 @@ Record of completed implementation and local verification work for `Tracker-Data
   - `data/meta.json`: 281 B
 - [x] `npm run validate` — passed all schema, overlap, bucket-status, SHA-256 hash, and file-size checks on all 92,079 shows
 - [x] `npm run sync:dry` — verified against live TVmaze `/updates/shows?since=day` (111 delta updates processed, 5 `active → completed` transitions, 8 notifications queued, 0 errors); refined notification logic so advancing to a new episode after an old episode airs triggers `announced` rather than `shifted`
+
+## Phase 8: GitHub Publication & Raw URL Verification
+- [x] Created public GitHub repository `khanmaother/Tracker-Database` (https://github.com/khanmaother/Tracker-Database) and pushed `main`
+- [x] Added [.gitattributes](../.gitattributes) enforcing LF line endings so `meta.json` SHA-256 hashes stay consistent across Windows and Linux
+- [x] Verified all three public Raw GitHub URLs return HTTP `200` with valid JSON:
+  - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/meta.json` (281 bytes)
+  - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/active.json` (21,846 items)
+  - `https://raw.githubusercontent.com/khanmaother/Tracker-Database/main/data/completed.json` (70,233 items)
