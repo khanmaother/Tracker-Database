@@ -1,21 +1,21 @@
 {
-  "lastSyncedAt": 1797508821,
+  "lastSyncedAt": 1797594254,
   "shardCount": 200,
   "counts": {
-    "releasing": 401,
-    "active": 2890,
-    "tbd": 2177,
-    "in-development": 819,
-    "completed": 17261
+    "releasing": 398,
+    "active": 2893,
+    "tbd": 2182,
+    "in-development": 811,
+    "completed": 17266
   },
   "hashes": {
-    "releasing": "c5c2e5df01427353c02ca29eeab0c9fe4d266a4281f76b14f9a7a1b54e741f46",
-    "active": "0870763012b9b972c6376d7d1b308f365e4bf64bf4423648e7b4fe7cca53346e",
-    "tbd": "e3ede385c85b2cedb9be05137b1d83473d5bdf0a0fc9405ea682031882149cdd",
-    "in-development": "4658fc8850b291423b7b19103f0fa2c7630e773a7b8705f69a43269890041602",
-    "completed": "cb2f179ecf5bdccabf9123516eb409a1b1df80543dad3a3d11ae648137c72465"
+    "releasing": "14540a64407959a8b384437edea51aef61b1c29dc6e86b5cdd1cd34524786f9f",
+    "active": "860b617fe063c167ac940e09cc9a7ef6736acda178510d9a1bceb5c283d1ac8b",
+    "tbd": "7b7d58b1ad1af37925a39fc10d30d833737eac6462052415305cd2fe8be038c2",
+    "in-development": "b1d17736273d639204bd4ae95b4132f525070428b4c679889a1c6dff0a9c972c",
+    "completed": "685b6e29d6666b0594401d1ff3e670756eb2e4b30fcbe82bd13ad78e28babce5"
   },
-  "episodesCachedCount": 419,
+  "episodesCachedCount": 459,
   "platforms": {
     "Netflix": 2656,
     "ABC": 1836,
@@ -35,7 +35,7 @@
     "History": 437,
     "Hulu": 404,
     "MTV": 391,
-    "TLC": 377,
+    "TLC": 376,
     "Food Network": 361,
     "A&E": 353,
     "HGTV": 332,
@@ -75,9 +75,9 @@
     "The Roku Channel": 87,
     "Tubi": 84,
     "Disney XD": 74,
+    "MGM+": 72,
     "AMC": 71,
-    "MGM+": 71,
-    "STARZ": 65,
+    "STARZ": 64,
     "YouTube Premium": 64,
     "Univision": 60,
     "Hallmark Channel": 54,
@@ -104,13 +104,16 @@
     "Pluto TV": 3,
     "Starz": 3,
     "Vh1": 2,
+    "Channel 4": 1,
+    "Discovery Family": 1,
+    "Fuji TV": 1,
     "HIDIVE": 1
   },
   "showTypes": {
-    "Scripted": 8785,
+    "Scripted": 8786,
     "Reality": 5212,
     "Documentary": 5142,
-    "Animation": 2465,
+    "Animation": 2466,
     "Variety": 511,
     "Talk Show": 478,
     "Game Show": 419,
@@ -121,9 +124,9 @@
   },
   "genres": {
     "Drama": 5426,
-    "Comedy": 4818,
+    "Comedy": 4819,
     "Crime": 2751,
-    "Action": 1711,
+    "Action": 1712,
     "Adventure": 1609,
     "Romance": 1255,
     "Thriller": 1090,
@@ -134,12 +137,12 @@
     "Family": 773,
     "Food": 765,
     "Sports": 744,
-    "Fantasy": 696,
+    "Fantasy": 697,
     "Music": 676,
     "Nature": 611,
     "Travel": 449,
-    "Anime": 447,
-    "Horror": 421,
+    "Anime": 448,
+    "Horror": 422,
     "Supernatural": 378,
     "DIY": 322,
     "Medical": 274,
@@ -150,6 +153,6 @@
     "Adult": 69
   },
   "maxSeenIds": {
-    "tv": 96608
+    "tv": 96626
   }
 }
